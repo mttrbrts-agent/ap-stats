@@ -2,6 +2,7 @@
 """Generate a self-contained presentation HTML from output/report.json."""
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ AGENDA = [
     "First Response Wait Time",
     "PR Merge Wait Time",
     "Releases per Month",
+    "PRs Reviewed",
 ]
 
 # GSoC 2026 key dates — used to contextualise spikes in the narrative
@@ -75,6 +77,45 @@ def fmt_hours(h):
         days = h / 24
         return f"{days:.1f}d"
     return f"{h:.1f}h"
+
+
+def month_labels(rows):
+    """Chart labels: YYYY-MM, with the incomplete current month marked."""
+    return json.dumps([r["month"] + (" (to date)" if r.get("partial") else "") for r in rows])
+
+
+def partial_index(rows):
+    """Index of the incomplete month in rows, or -1. JS uses it to style that point."""
+    return next((i for i, r in enumerate(rows) if r.get("partial")), -1)
+
+
+def bar_colours(rows, colour, faded):
+    """Chart.js bar options: the incomplete month's bar is faded and outlined."""
+    edge = re.sub(r"[\d.]+\)$", "1)", colour)
+    return (f"backgroundColor: {json.dumps([faded if r.get('partial') else colour for r in rows])}, "
+            f"borderColor: {json.dumps([edge if r.get('partial') else colour for r in rows])}, "
+            f"borderWidth: {json.dumps([2 if r.get('partial') else 0 for r in rows])}")
+
+
+def dashed_to(index):
+    """Chart.js line option: dash the segment into the incomplete month."""
+    return f"segment: {{ borderDash: ctx => ctx.p1DataIndex === {index} ? [5,4] : undefined }},"
+
+
+def partial_note(report, marks="bars"):
+    """Footnote for a chart whose last month is incomplete, or '' if none is.
+
+    `marks` says how the chart shows it: "bars", "line" or "both"."""
+    month = report.get("partial_month")
+    through = report.get("partial_through")
+    if not month or not through:
+        return ""
+    start = datetime.strptime(month, "%Y-%m")
+    end = datetime.strptime(through, "%Y-%m-%d")
+    how = {"bars": "Its bars are outlined.", "line": "The line into it is dashed.",
+           "both": "Its bars are outlined and the line into it is dashed."}[marks]
+    return (f'<div class="stat-footnote">{start:%B %Y} is incomplete: it covers 1–{end.day} {end:%B} only, '
+            f'and the prior year is compared over the same days. {how}</div>')
 
 
 def slide_wrapper(index, title, subtitle, content_html):
@@ -263,7 +304,8 @@ def make_slide_4(report):
     if key not in report or not report[key]:
         return no_data_slide(4, "PRs Opened & Merged by Month", "Q4")
     data = sorted(report[key], key=lambda x: x["month"])[-12:]
-    labels = json.dumps([d["month"] for d in data])
+    labels = month_labels(data)
+    dash = dashed_to(partial_index(data))
     opened = json.dumps([d.get("opened", 0) for d in data])
     merged = json.dumps([d.get("merged", 0) for d in data])
     opened_prior = json.dumps([d.get("opened_prior", 0) for d in data])
@@ -281,6 +323,7 @@ def make_slide_4(report):
       datasets: [
         {{
           label: 'Opened (current)',
+          {dash}
           data: {opened},
           borderColor: '{COLORS["blue"]}',
           backgroundColor: 'rgba(88,166,255,0.08)',
@@ -290,6 +333,7 @@ def make_slide_4(report):
         }},
         {{
           label: 'Merged (current)',
+          {dash}
           data: {merged},
           borderColor: '{COLORS["green"]}',
           backgroundColor: 'rgba(63,185,80,0.08)',
@@ -331,8 +375,9 @@ def make_slide_4(report):
   }});
 }})();
 </script>
+{partial_note(report, "line")}
 """
-    return slide_wrapper(4, "PRs Opened &amp; Merged by Month", "Current vs prior year · last 12 months", content)
+    return slide_wrapper(4, "PRs Opened &amp; Merged by Month", "Current vs prior year · last 12 months, this one to date", content)
 
 
 def make_slide_5(report):
@@ -349,7 +394,10 @@ def make_slide_5(report):
         prior_rows = q5.get("prior", [])
 
     # Use month position labels (Jun, Jul, …) shared by both series
-    labels = json.dumps([d["month"][-2:] + "/" + d["month"][:4] for d in current_rows])
+    labels = json.dumps([d["month"][-2:] + "/" + d["month"][:4] + (" (to date)" if d.get("partial") else "")
+                         for d in current_rows])
+    dash = dashed_to(partial_index(current_rows))
+    cur_new_colours = bar_colours(current_rows, "rgba(63,185,80,0.75)", "rgba(63,185,80,0.35)")
 
     cur_new   = json.dumps([d.get("new", 0) for d in current_rows])
     cur_cum   = json.dumps([d.get("cumulative", 0) for d in current_rows])
@@ -404,6 +452,7 @@ def make_slide_5(report):
           type: 'line',
           label: 'Cumulative {window_start[:4]}',
           data: {cur_cum},
+          {dash}
           borderColor: '{COLORS["blue"]}',
           backgroundColor: 'transparent',
           borderWidth: 2.5,
@@ -415,7 +464,7 @@ def make_slide_5(report):
           type: 'bar',
           label: 'New/month {window_start[:4]}',
           data: {cur_new},
-          backgroundColor: 'rgba(63,185,80,0.75)',
+          {cur_new_colours},
           borderRadius: 3,
           yAxisID: 'y',
         }},{prior_datasets}
@@ -446,6 +495,7 @@ def make_slide_5(report):
   }});
 }})();
 </script>
+{partial_note(report, "both")}
 """
     return slide_wrapper(5, "Unique Contributors", "New per month (bars) · cumulative (line) · current vs prior year", content)
 
@@ -556,7 +606,10 @@ def make_slide_8(report):
     window_start = report.get("window_start", "")
     prior_start  = report.get("prior_start",  "")
 
-    labels   = json.dumps([d["month"] for d in cur_data])
+    labels   = month_labels(cur_data)
+    dash     = dashed_to(partial_index(cur_data))
+    add_colours = bar_colours(cur_data, "rgba(63,185,80,0.6)", "rgba(63,185,80,0.28)")
+    del_colours = bar_colours(cur_data, "rgba(248,81,73,0.6)", "rgba(248,81,73,0.28)")
     cur_add  = json.dumps([d.get("additions", 0) for d in cur_data])
     cur_del  = json.dumps([-abs(d.get("deletions", 0)) for d in cur_data])
     cur_net  = json.dumps([d.get("net", 0) for d in cur_data])
@@ -606,20 +659,21 @@ def make_slide_8(report):
           type: 'bar',
           label: 'Additions {window_start[:4]}',
           data: {cur_add},
-          backgroundColor: 'rgba(63,185,80,0.6)',
+          {add_colours},
           borderRadius: 0,
         }},
         {{
           type: 'bar',
           label: 'Deletions {window_start[:4]}',
           data: {cur_del},
-          backgroundColor: 'rgba(248,81,73,0.6)',
+          {del_colours},
           borderRadius: 0,
         }},
         {{
           type: 'line',
           label: 'Net {window_start[:4]}',
           data: {cur_net},
+          {dash}
           borderColor: '{COLORS["blue"]}',
           backgroundColor: 'transparent',
           borderWidth: 2.5,
@@ -645,6 +699,7 @@ def make_slide_8(report):
   }});
 }})();
 </script>
+{partial_note(report, "both")}
 """
     return slide_wrapper(8, "Lines Changed per Month", "Merged PRs only · additions · deletions · net · current vs prior year", content)
 
@@ -725,7 +780,9 @@ def make_slide_11(report):
     window_start = report.get("window_start", "")
     prior_start  = report.get("prior_start", "")
 
-    labels      = json.dumps([r["month"] for r in current_rows])
+    labels      = month_labels(current_rows)
+    stable_colours = bar_colours(current_rows, "rgba(63,185,80,0.8)", "rgba(63,185,80,0.4)")
+    pre_colours    = bar_colours(current_rows, "rgba(88,166,255,0.7)", "rgba(88,166,255,0.35)")
     cur_stable  = json.dumps([r.get("stable", 0)     for r in current_rows])
     cur_pre     = json.dumps([r.get("prerelease", 0) for r in current_rows])
     pri_stable  = json.dumps([r.get("stable", 0)     for r in prior_rows])
@@ -754,14 +811,14 @@ def make_slide_11(report):
         {{
           label: 'Stable {window_start[:4]}',
           data: {cur_stable},
-          backgroundColor: 'rgba(63,185,80,0.8)',
+          {stable_colours},
           stack: 'current',
           borderRadius: 3,
         }},
         {{
           label: 'Pre-release {window_start[:4]}',
           data: {cur_pre},
-          backgroundColor: 'rgba(88,166,255,0.7)',
+          {pre_colours},
           stack: 'current',
           borderRadius: 3,
         }},
@@ -800,8 +857,95 @@ def make_slide_11(report):
   }});
 }})();
 </script>
+{partial_note(report, "bars")}
 """
     return slide_wrapper(11, "Releases per Month", "Stable vs pre-release · current vs prior year", content)
+
+
+def make_slide_12(report):
+    key = "q12_reviews"
+    title = "PRs Reviewed"
+    if key not in report or not report[key]:
+        return no_data_slide(12, title, "Q12")
+    q = report[key]
+    cur = q.get("current", [])
+    pri = q.get("prior", [])
+    ct = q.get("current_totals", {})
+    pt = q.get("prior_totals", {})
+    ws = q.get("window_start", "")
+    ps = q.get("prior_start", "")
+    top = q.get("top_reviewers", [])
+    source = ("the TSC maintainer registry" if q.get("maintainers_source") == "registry"
+              else "GitHub's author association (the registry could not be read)")
+
+    labels = month_labels(cur)
+    m_style = bar_colours(cur, "rgba(88,166,255,0.8)", "rgba(88,166,255,0.35)")
+    c_style = bar_colours(cur, "rgba(63,185,80,0.8)", "rgba(63,185,80,0.35)")
+    rows_html = "".join(
+        f'<tr><td>{t["login"]}</td><td>{t["role"]}</td><td>{t["reviews"]}</td>'
+        f'<td>{t["prs"] if t["role"] == "contributor" else "–"}</td></tr>'
+        for t in top
+    ) or '<tr><td colspan="4">No reviews</td></tr>'
+
+    def stat(label, key, colour):
+        return (f'{label} <strong style="color:{colour}">{ct.get(key, 0)}</strong> vs {pt.get(key, 0)} '
+                f'{delta_badge(ct.get(key, 0), pt.get(key, 0))}')
+
+    content = f"""
+<div class="stat-footnote" style="text-align:right;margin-bottom:0.5rem">
+  {stat("PRs reviewed", "reviews_total", COLORS["text"])}
+  &nbsp;·&nbsp; {stat("by maintainers", "reviews_by_maintainers", COLORS["blue"])}
+  &nbsp;·&nbsp; {stat("by contributors", "reviews_by_contributors", COLORS["green"])}
+  &nbsp;·&nbsp; {ct.get("contributor_reviewers", 0)} contributors reviewed (prior {pt.get("contributor_reviewers", 0)})
+</div>
+<div style="display:grid;grid-template-columns:3fr 2fr;gap:1.5rem;align-items:start">
+  <div class="chart-container" style="height:56vh;">
+    <canvas id="chart-q12"></canvas>
+  </div>
+  <div style="max-height:56vh;overflow:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:0.95rem;color:{COLORS["text"]}">
+      <thead><tr style="color:{COLORS["muted"]};text-align:left">
+        <th>Reviewer</th><th>Role</th><th>PRs reviewed</th><th>PRs opened</th>
+      </tr></thead>
+      <tbody>{rows_html}</tbody>
+    </table>
+  </div>
+</div>
+<script>
+(function(){{
+  new Chart(document.getElementById('chart-q12'), {{
+    type: 'bar',
+    data: {{
+      labels: {labels},
+      datasets: [
+        {{ label: 'By maintainers {ws[:4]}', data: {json.dumps([r["reviews_by_maintainers"] for r in cur])},
+           {m_style}, stack: 'current', borderRadius: 3 }},
+        {{ label: 'By contributors {ws[:4]}', data: {json.dumps([r["reviews_by_contributors"] for r in cur])},
+           {c_style}, stack: 'current', borderRadius: 3 }},
+        {{ type: 'line', label: 'Total {ps[:4]}', data: {json.dumps([r["reviews_total"] for r in pri])},
+           borderColor: 'rgba(230,237,243,0.45)', backgroundColor: 'transparent', borderWidth: 1.5,
+           borderDash: [4,3], tension: 0.3, pointRadius: 0 }},
+      ]
+    }},
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {{ legend: {{ labels: {{ color: '{COLORS["text"]}', font: {{ size: 12 }}, boxWidth: 16 }} }} }},
+      scales: {{
+        x: {{ stacked: true, ticks: {{ color: '{COLORS["muted"]}', font: {{ size: 11 }}, maxRotation: 45 }}, grid: {{ color: 'rgba(255,255,255,0.07)' }} }},
+        y: {{ stacked: true, ticks: {{ color: '{COLORS["muted"]}', font: {{ size: 12 }} }}, grid: {{ color: 'rgba(255,255,255,0.07)' }},
+              title: {{ display: true, text: 'PRs reviewed', color: '{COLORS["muted"]}', font: {{ size: 12 }} }} }},
+      }}
+    }}
+  }});
+}})();
+</script>
+<div class="stat-footnote">Maintainers are the active maintainers in {source}; everyone else is a contributor. Bots don't count.
+Each reviewer counts once per PR, in the month of their first review; reviewing your own PR doesn't count.
+"PRs opened" counts contributors' PRs only.</div>
+{partial_note(report, "bars")}
+"""
+    return slide_wrapper(12, title, "Across all Accord Project repositories · by maintainers and contributors · current vs prior year", content)
 
 
 def generate_narrative(report):
@@ -1264,6 +1408,7 @@ def build_html(report, chartjs_inline):
         make_slide_9(report),
         make_slide_10(report),
         make_slide_11(report),
+        make_slide_12(report),
         make_slide_narrative(report),
     ])
 

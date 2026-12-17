@@ -1,4 +1,5 @@
 data/repos.json
+data/maintainers.yaml
 data/prs/
 data/releases/
 data/code_frequency/

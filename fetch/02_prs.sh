@@ -63,14 +63,16 @@ query($org: String!, $repo: String!, $cursor: String) {
         createdAt
         mergedAt
         closedAt
-        author { login }
+        author { login __typename }
         authorAssociation
         additions
         deletions
         reviews(first: 20) {
           nodes {
             createdAt
-            author { login }
+            state
+            authorAssociation
+            author { login __typename }
           }
         }
         comments(first: 20) {

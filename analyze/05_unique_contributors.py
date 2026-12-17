@@ -15,7 +15,7 @@ def main():
     args = p.parse_args()
     as_of = resolve_as_of(args)
 
-    cs, ce, ps, pe = get_windows(as_of, args.window)
+    cs, ce, ps, pe, months, partial = get_month_windows(as_of, args.window)
 
     all_prs = load_all_prs()
 
@@ -30,29 +30,25 @@ def main():
             if login not in first_seen or created < first_seen[login]:
                 first_seen[login] = created
 
-    def build_window_series(win_start, win_end):
-        """Return list of {month, new, cumulative} for a 12-month window."""
+    def build_window_series(win_start, win_end, shift_years=0):
+        """Return list of {month, new, cumulative, partial} for the window's months."""
         new_by_month: dict[str, int] = defaultdict(int)
         for login, first_dt in first_seen.items():
             if win_start <= first_dt < win_end:
                 new_by_month[first_dt.strftime("%Y-%m")] += 1
 
-        months = []
-        cursor = win_start
-        while cursor < win_end:
-            months.append(cursor.strftime("%Y-%m"))
-            cursor += relativedelta(months=1)
-
         rows = []
         cumulative = 0
-        for month in months:
+        for i, cur_month in enumerate(months):
+            month = (datetime.strptime(cur_month, "%Y-%m") - relativedelta(years=shift_years)).strftime("%Y-%m")
             new = new_by_month.get(month, 0)
             cumulative += new
-            rows.append({"month": month, "new": new, "cumulative": cumulative})
+            rows.append({"month": month, "new": new, "cumulative": cumulative,
+                         "partial": partial and i == len(months) - 1})
         return rows
 
     current_rows = build_window_series(cs, ce)
-    prior_rows = build_window_series(ps, pe)
+    prior_rows = build_window_series(ps, pe, shift_years=1)
 
     output = {
         "q5_contributors": {
@@ -65,6 +61,7 @@ def main():
         "window_end": ce.date().isoformat(),
         "prior_start": ps.date().isoformat(),
         "prior_end": pe.date().isoformat(),
+        **month_meta(ce, months, partial),
     }
 
     out_path = OUTPUT_DIR / "q5_unique_contributors.json"
