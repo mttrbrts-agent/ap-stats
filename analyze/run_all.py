@@ -24,6 +24,7 @@ SCRIPTS = [
     "09_first_response_wait",
     "10_pr_merge_wait",
     "11_releases_per_month",
+    "12_review_activity",
 ]
 
 OUTPUT_FILES = {
@@ -38,6 +39,7 @@ OUTPUT_FILES = {
     "09_first_response_wait":    "q9_first_response_wait.json",
     "10_pr_merge_wait":          "q10_pr_merge_wait.json",
     "11_releases_per_month":     "q11_releases_per_month.json",
+    "12_review_activity":        "q12_review_activity.json",
 }
 
 # Human-readable titles for report sections
@@ -53,6 +55,7 @@ TITLES = {
     "09_first_response_wait":    "First Response Wait Time",
     "10_pr_merge_wait":          "PR Merge Wait Time",
     "11_releases_per_month":     "Releases per Month",
+    "12_review_activity":        "PRs Reviewed",
 }
 
 
@@ -119,8 +122,9 @@ def render_q4(data):
     # months is a list of {"month": "YYYY-MM", "opened": n, "merged": n, "closed": n}
     # or a dict — handle both
     if isinstance(months, list):
-        headers = list(months[0].keys())
-        rows = [[str(row.get(h, "")) for h in headers] for row in months]
+        headers = [h for h in months[0].keys() if h != "partial"]
+        rows = [[str(row.get(h, "")) + (" (to date)" if h == "month" and row.get("partial") else "") for h in headers]
+                for row in months]
         return _md_table(headers, rows)
     # dict-of-month-to-counts
     all_months = sorted(months.keys())
@@ -187,10 +191,12 @@ def render_q8(data):
     if key not in data:
         return "_No data_"
     rows_data = data[key]
+    if isinstance(rows_data, dict):
+        rows_data = rows_data.get("current", [])
     if not rows_data:
         return "_No data_"
     headers = ["Month", "Additions", "Deletions", "Net"]
-    rows = [[r["month"], f"{r['additions']:,}", f"{r['deletions']:,}", f"{r['net']:,}"]
+    rows = [[r["month"] + (" (to date)" if r.get("partial") else ""), f"{r['additions']:,}", f"{r['deletions']:,}", f"{r['net']:,}"]
             for r in rows_data]
     return _md_table(headers, rows)
 
@@ -221,6 +227,24 @@ def render_q10(data):
     return _md_table(headers, rows)
 
 
+def render_q12(data):
+    key = "q12_reviews"
+    if key not in data:
+        return "_No data_"
+    q = data[key]
+    headers = ["Month", "Reviewed by maintainers", "Reviewed by contributors", "Total", "Contributor PRs opened"]
+    rows = [[r["month"] + (" (to date)" if r.get("partial") else ""), r["reviews_by_maintainers"],
+             r["reviews_by_contributors"], r["reviews_total"], r["contributor_prs"]]
+            for r in q.get("current", [])]
+    out = _md_table(headers, rows)
+    top = q.get("top_reviewers", [])
+    if top:
+        out += "\n\n" + _md_table(["Reviewer", "Role", "PRs reviewed", "PRs opened"],
+                                    [[t["login"], t["role"], t["reviews"], t["prs"] if t["role"] == "contributor" else "–"]
+                                     for t in top])
+    return out
+
+
 RENDERERS = {
     "01_most_active":            render_q1,
     "02_top_forks":              render_q2,
@@ -232,6 +256,7 @@ RENDERERS = {
     "08_lines_changed":          render_q8,
     "09_first_response_wait":    render_q9,
     "10_pr_merge_wait":          render_q10,
+    "12_review_activity":        render_q12,
 }
 
 

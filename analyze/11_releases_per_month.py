@@ -11,7 +11,8 @@ from dateutil.relativedelta import relativedelta
 from common import (
     OUTPUT_DIR,
     DATA_DIR,
-    get_windows,
+    get_month_windows,
+    month_meta,
     parse_dt,
     load_repos,
     base_argparser,
@@ -28,18 +29,18 @@ def load_all_releases() -> dict[str, list[dict]]:
     return result
 
 
-def build_monthly_series(win_start, win_end, stable_by_month, pre_by_month):
+def build_monthly_series(months, partial, stable_by_month, pre_by_month, shift_years=0):
+    from datetime import datetime
     rows = []
-    cursor = win_start
-    while cursor < win_end:
-        month = cursor.strftime("%Y-%m")
+    for i, cur_month in enumerate(months):
+        month = (datetime.strptime(cur_month, "%Y-%m") - relativedelta(years=shift_years)).strftime("%Y-%m")
         rows.append({
             "month": month,
             "stable": stable_by_month.get(month, 0),
             "prerelease": pre_by_month.get(month, 0),
             "total": stable_by_month.get(month, 0) + pre_by_month.get(month, 0),
+            "partial": partial and i == len(months) - 1,
         })
-        cursor += relativedelta(months=1)
     return rows
 
 
@@ -48,7 +49,7 @@ def main():
     args = parser.parse_args()
     as_of = resolve_as_of(args)
 
-    current_start, current_end, prior_start, prior_end = get_windows(as_of, args.window)
+    current_start, current_end, prior_start, prior_end, months, partial = get_month_windows(as_of, args.window)
 
     all_releases = load_all_releases()
 
@@ -71,8 +72,8 @@ def main():
             elif prior_start <= dt < prior_end:
                 (pri_pre if is_pre else pri_stable)[month] += 1
 
-    current_rows = build_monthly_series(current_start, current_end, cur_stable, cur_pre)
-    prior_rows   = build_monthly_series(prior_start,   prior_end,   pri_stable, pri_pre)
+    current_rows = build_monthly_series(months, partial, cur_stable, cur_pre)
+    prior_rows   = build_monthly_series(months, partial, pri_stable, pri_pre, shift_years=1)
 
     result = {
         "q11_releases": {
@@ -85,6 +86,7 @@ def main():
         "window_end":   current_end.strftime("%Y-%m-%d"),
         "prior_start":  prior_start.strftime("%Y-%m-%d"),
         "prior_end":    prior_end.strftime("%Y-%m-%d"),
+        **month_meta(current_end, months, partial),
     }
 
     out_path = OUTPUT_DIR / "q11_releases_per_month.json"

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Q4 — PRs opened and merged per calendar month, with prior-year comparison."""
+"""Q4 — PRs opened and merged per calendar month, with prior-year comparison.
+
+The last month is the current one, to date; the prior year covers the same days."""
 import json
 from collections import defaultdict
 from common import *
@@ -8,7 +10,7 @@ def main():
     p = base_argparser("Q4: PRs by month")
     args = p.parse_args()
     as_of = resolve_as_of(args)
-    cs, ce, ps, pe = get_windows(as_of, args.window)
+    cs, ce, ps, pe, months, partial = get_month_windows(as_of, args.window)
 
     all_prs = load_all_prs()
 
@@ -48,13 +50,6 @@ def main():
                 equiv_month = (merged_at + relativedelta(years=1)).strftime("%Y-%m")
                 merged_prior[equiv_month] += 1
 
-    # Build list of months in current window
-    months = []
-    cursor = cs
-    while cursor < ce:
-        months.append(cursor.strftime("%Y-%m"))
-        cursor += relativedelta(months=1)
-
     rows = []
     for month in months:
         rows.append({
@@ -63,12 +58,14 @@ def main():
             "merged": merged.get(month, 0),
             "opened_prior": opened_prior.get(month, 0),
             "merged_prior": merged_prior.get(month, 0),
+            "partial": partial and month == months[-1],
         })
 
     output = {
         "q4_prs_by_month": rows,
         "window_start": cs.date().isoformat(),
         "window_end": ce.date().isoformat(),
+        **month_meta(ce, months, partial),
     }
     out_path = OUTPUT_DIR / "q4_prs_by_month.json"
     out_path.write_text(json.dumps(output, indent=2))

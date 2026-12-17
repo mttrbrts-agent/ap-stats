@@ -21,6 +21,16 @@ Each run fetches data from the GitHub API and produces a slide-based HTML presen
 | 9 | First response wait time |
 | 10 | PR merge wait time |
 | 11 | Releases per month |
+| 12 | PRs reviewed per month, by maintainers and by contributors, with the top reviewers and contributors' PRs opened |
+
+Monthly charts cover the last 12 calendar months, including the current month to date.
+The current month is labelled "(to date)", its bars are outlined and the line into it is
+dashed, and the prior year is compared over the same days.
+
+For metric 12, a maintainer is an active maintainer in the TSC's
+[maintainer registry](https://github.com/accordproject/technical-steering-committee/blob/main/maintainers.yaml),
+and anyone else who isn't a bot is a contributor. If the registry can't be read, GitHub's author association (owner, member, collaborator)
+is used instead. The PR author mix (metric 6) still uses the author association.
 
 ## How it works
 

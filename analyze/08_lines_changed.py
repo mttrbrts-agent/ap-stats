@@ -10,7 +10,8 @@ import json
 from collections import defaultdict
 from common import (
     OUTPUT_DIR,
-    get_windows,
+    get_month_windows,
+    month_meta,
     parse_dt,
     load_all_prs,
     base_argparser,
@@ -23,7 +24,7 @@ def main():
     args = parser.parse_args()
     as_of = resolve_as_of(args)
 
-    current_start, current_end, prior_start, prior_end = get_windows(as_of, args.window)
+    current_start, current_end, prior_start, prior_end, months, partial = get_month_windows(as_of, args.window)
 
     all_prs = load_all_prs()
 
@@ -51,20 +52,20 @@ def main():
                 prior_add[month] += adds
                 prior_del[month] += dels
 
-    def build_rows(win_start, win_end, add_map, del_map):
-        rows = []
+    def build_rows(add_map, del_map, shift_years=0):
+        from datetime import datetime
         from dateutil.relativedelta import relativedelta
-        cursor = win_start
-        while cursor < win_end:
-            month = cursor.strftime("%Y-%m")
+        rows = []
+        for i, cur_month in enumerate(months):
+            month = (datetime.strptime(cur_month, "%Y-%m") - relativedelta(years=shift_years)).strftime("%Y-%m")
             a = add_map.get(month, 0)
             d = del_map.get(month, 0)
-            rows.append({"month": month, "additions": a, "deletions": d, "net": a - d})
-            cursor += relativedelta(months=1)
+            rows.append({"month": month, "additions": a, "deletions": d, "net": a - d,
+                         "partial": partial and i == len(months) - 1})
         return rows
 
-    current_rows = build_rows(current_start, current_end, current_add, current_del)
-    prior_rows = build_rows(prior_start, prior_end, prior_add, prior_del)
+    current_rows = build_rows(current_add, current_del)
+    prior_rows = build_rows(prior_add, prior_del, shift_years=1)
 
     result = {
         "q8_lines_changed": {
@@ -76,6 +77,7 @@ def main():
         "prior_start": prior_start.strftime("%Y-%m-%d"),
         "prior_end": prior_end.strftime("%Y-%m-%d"),
         "note": "Additions/deletions from merged PR nodes. Net = additions - deletions.",
+        **month_meta(current_end, months, partial),
     }
 
     out_path = OUTPUT_DIR / "q8_lines_changed.json"

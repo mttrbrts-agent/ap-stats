@@ -2,7 +2,9 @@
 from __future__ import annotations
 import argparse
 import json
-from datetime import datetime, timezone
+import os
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
 from pathlib import Path
 
@@ -25,6 +27,38 @@ def get_windows(as_of: datetime | None = None, window_months: int = 12):
     prior_end = current_start
     prior_start = prior_end - relativedelta(months=window_months)
     return current_start, current_end, prior_start, prior_end
+
+def get_month_windows(as_of: datetime | None = None, window_months: int = 12):
+    """Calendar-month windows for the monthly charts.
+
+    The current window is the `window_months` calendar months ending with the month that
+    `as_of` falls in, so the current month is included even though it isn't over. It runs
+    from the 1st of the first month to `as_of`. The prior window is the same span one
+    year earlier, so the current month is compared with the same days last year.
+
+    Returns (current_start, current_end, prior_start, prior_end, months, partial):
+    `months` lists the current window's months as YYYY-MM, and `partial` is True when
+    the last of them is incomplete. On the 1st of a month the previous month is the last
+    one, and it is complete.
+    """
+    if as_of is None:
+        as_of = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    last_month = (as_of - timedelta(microseconds=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    partial = as_of != last_month + relativedelta(months=1)
+    current_start = last_month - relativedelta(months=window_months - 1)
+    current_end = as_of
+    prior_start = current_start - relativedelta(years=1)
+    prior_end = current_end - relativedelta(years=1)
+    months = [(current_start + relativedelta(months=i)).strftime("%Y-%m") for i in range(window_months)]
+    return current_start, current_end, prior_start, prior_end, months, partial
+
+def month_meta(current_end: datetime, months: list[str], partial: bool) -> dict:
+    """Fields every monthly output carries, so the slides can mark the incomplete month."""
+    return {
+        "partial_month": months[-1] if partial else None,
+        # The last day with data: the window ends at midnight at the start of current_end.
+        "partial_through": (current_end - timedelta(microseconds=1)).strftime("%Y-%m-%d") if partial else None,
+    }
 
 def parse_dt(s: str) -> datetime:
     """Parse GitHub ISO-8601 timestamp to UTC datetime."""
@@ -85,6 +119,43 @@ def classify_author(login: str | None, author_association: str, merged_pr_counts
     if count <= 9:
         return "Early Contributor"
     return "Seasoned Contributor"
+
+MAINTAINERS_URL = os.environ.get(
+    "MAINTAINERS_URL",
+    "https://raw.githubusercontent.com/accordproject/technical-steering-committee/main/maintainers.yaml",
+)
+
+def load_maintainers() -> set[str] | None:
+    """Lower-cased GitHub logins of the active maintainers in the TSC's registry.
+
+    Reads data/maintainers.yaml if present, otherwise downloads the registry and saves
+    it there. Emeritus maintainers are not included. Returns None if neither works, and
+    callers then fall back to GitHub's author association.
+    """
+    path = DATA_DIR / "maintainers.yaml"
+    try:
+        if not path.exists():
+            with urllib.request.urlopen(MAINTAINERS_URL, timeout=30) as resp:
+                text = resp.read().decode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        import yaml
+        registry = yaml.safe_load(path.read_text()) or {}
+    except Exception as exc:
+        print(f"WARNING: could not load the maintainer registry: {exc}")
+        return None
+    logins = set()
+    for area in (registry.get("areas") or {}).values():
+        for m in (area or {}).get("maintainers") or []:
+            if m and m.get("github"):
+                logins.add(str(m["github"]).lower())
+    return logins or None
+
+def is_maintainer(login: str | None, association: str | None, maintainers: set[str] | None) -> bool:
+    """A maintainer by the TSC registry, or by GitHub's association if there is no registry."""
+    if maintainers is not None:
+        return bool(login) and login.lower() in maintainers
+    return association in {"OWNER", "MEMBER", "COLLABORATOR"}
 
 def base_argparser(description: str) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=description)
